@@ -8,12 +8,13 @@
   function db() {
     if (!dbp) {
       dbp = new Promise((res, rej) => {
-        const r = indexedDB.open(DB_NAME, 2);
+        const r = indexedDB.open(DB_NAME, 3);
         r.onupgradeneeded = () => {
           const d = r.result;
           if (!d.objectStoreNames.contains('scores')) d.createObjectStore('scores', { keyPath: 'id' });
           if (!d.objectStoreNames.contains('pages')) d.createObjectStore('pages');
           if (!d.objectStoreNames.contains('folders')) d.createObjectStore('folders', { keyPath: 'id' });
+          if (!d.objectStoreNames.contains('notes')) d.createObjectStore('notes');
         };
         r.onsuccess = () => res(r.result);
         r.onerror = () => rej(r.error);
@@ -50,9 +51,14 @@
         c.continue();
       };
     }),
-    remove: (s) => tx(['scores', 'pages'], 'readwrite', (t) => {
+    getNotes: (id, i) => tx(['notes'], 'readonly', (t) => reqP(t.objectStore('notes').get(id + ':' + i))),
+    putNotes: (id, i, strokes) => tx(['notes'], 'readwrite', (t) => {
+      if (strokes && strokes.length) t.objectStore('notes').put(strokes, id + ':' + i);
+      else t.objectStore('notes').delete(id + ':' + i);
+    }),
+    remove: (s) => tx(['scores', 'pages', 'notes'], 'readwrite', (t) => {
       t.objectStore('scores').delete(s.id);
-      for (let i = 0; i < s.pageCount; i++) t.objectStore('pages').delete(s.id + ':' + i);
+      for (let i = 0; i < s.pageCount; i++) { t.objectStore('pages').delete(s.id + ':' + i); t.objectStore('notes').delete(s.id + ':' + i); }
     })
   };
 
@@ -64,7 +70,8 @@
     viewer: $('viewer'), scroller: $('scroller'), pages: $('pages'), title: $('title'),
     controls: $('controls'), playBtn: $('playBtn'), icoPlay: $('icoPlay'), icoPause: $('icoPause'),
     topBtn: $('topBtn'), backBtn: $('backBtn'), speed: $('speed'), speedVal: $('speedVal'),
-    slower: $('slower'), faster: $('faster'), perPage: $('perPage'), countSel: $('countSel'), widthSel: $('widthSel'),
+    slower: $('slower'), faster: $('faster'), perPage: $('perPage'), countSel: $('countSel'), holdSel: $('holdSel'), holdInfo: $('holdInfo'), widthSel: $('widthSel'),
+    drawBtn: $('drawBtn'), drawBar: $('drawBar'),
     folderBar: $('folderBar'), sheet: $('sheet'), sheetTitle: $('sheetTitle'), sheetList: $('sheetList'),
     mini: $('mini'), miniSpeed: $('miniSpeed'), countdown: $('countdown'), countNum: $('countNum'), toast: $('toast')
   };
@@ -159,7 +166,7 @@
 
   function newScore(id, title, pageCount) {
     const folder = (curFolder !== 'all' && curFolder !== 'none') ? curFolder : null;
-    return { id, title, pageCount, created: Date.now(), speed: 10, countIn: 3, width: 100, pos: 0, folder };
+    return { id, title, pageCount, created: Date.now(), speed: 10, countIn: 3, hold: 5, width: 100, pos: 0, folder };
   }
 
   el.fileInput.addEventListener('change', async () => {
@@ -337,6 +344,8 @@
   let countTimer = 0;
   let wakeLock = null;
   let pendingReload = false;
+  let holdUntil = 0;       // この時刻まではスクロールせずに止めておく
+  let holdShown = -1;
 
   // 速さ1〜60 → 1秒あたりのピクセル（表示幅に比例）
   function pxPerSec() {
@@ -368,7 +377,7 @@
   function applyWidth() {
     el.pages.style.width = cur.width + '%';
     el.widthSel.value = String(cur.width);
-    setTimeout(updateSpeedUI, 50);
+    setTimeout(() => { updateSpeedUI(); redrawAll(); }, 50);
   }
 
   async function openScore(id) {
@@ -381,23 +390,35 @@
     el.viewer.classList.remove('hidden');
     el.title.textContent = s.title;
     el.countSel.value = String(s.countIn);
+    el.holdSel.value = String(holdSec(s));
     el.pages.textContent = '';
     pageUrls.forEach((u) => URL.revokeObjectURL(u));
     pageUrls = [];
     applyWidth();
     const loads = [];
+    notes = [];
     for (let i = 0; i < s.pageCount; i++) {
+      const wrap = document.createElement('div');
+      wrap.className = 'page';
       const img = document.createElement('img');
       img.alt = s.title + ' ' + (i + 1) + 'ページ';
       img.decoding = 'async';
-      el.pages.append(img);
+      const cv = document.createElement('canvas');
+      cv.className = 'ink';
+      cv.dataset.page = String(i);
+      cv.setAttribute('aria-hidden', 'true');
+      wrap.append(img, cv);
+      el.pages.append(wrap);
+      notes[i] = [];
       loads.push(store.getPage(s.id, i).then((b) => {
         if (!b) return;
         const u = URL.createObjectURL(b); pageUrls.push(u);
         return new Promise((r) => { img.onload = r; img.onerror = r; img.src = u; });
       }));
+      loads.push(store.getNotes(s.id, i).then((n) => { notes[i] = Array.isArray(n) ? n : []; }));
     }
     await Promise.all(loads);
+    redrawAll();
     updateSpeedUI();
     const max = el.scroller.scrollHeight - el.scroller.clientHeight;
     pos = Math.max(0, Math.min(max, (s.pos || 0) * el.scroller.scrollHeight));
@@ -406,6 +427,7 @@
   }
 
   function closeScore() {
+    if (drawMode) setDrawMode(false);
     stop();
     if (cur) { cur.pos = el.scroller.scrollTop / Math.max(1, el.scroller.scrollHeight); store.put(cur); }
     el.viewer.classList.add('hidden');
@@ -439,7 +461,7 @@
   function unlockScreen() { try { if (wakeLock) wakeLock.release(); } catch (e) {} wakeLock = null; }
 
   function start() {
-    if (!cur || playing || counting) return;
+    if (!cur || playing || counting || drawMode) return;
     const max = el.scroller.scrollHeight - el.scroller.clientHeight;
     if (el.scroller.scrollTop >= max - 2) { pos = 0; setScroll(0); }
     pos = el.scroller.scrollTop;
@@ -457,15 +479,26 @@
       }, 1000);
     } else begin();
   }
+  function holdSec(s) { return s.hold == null ? 5 : Number(s.hold) || 0; }
+  function showHold(sec) {
+    if (sec === holdShown) return;
+    holdShown = sec;
+    if (sec > 0) { el.holdInfo.textContent = 'スクロール開始まで あと' + sec + '秒'; el.holdInfo.classList.remove('hidden'); }
+    else el.holdInfo.classList.add('hidden');
+  }
   function begin() {
     playing = true; setPlayingUI();
     pos = el.scroller.scrollTop;
     lastT = performance.now();
+    holdUntil = lastT + holdSec(cur) * 1000;
+    holdShown = -1;
+    showHold(Math.ceil((holdUntil - lastT) / 1000));
     requestAnimationFrame(tick);
   }
   function stop() {
     if (counting) { clearInterval(countTimer); counting = false; el.countdown.classList.add('hidden'); }
     playing = false;
+    holdUntil = 0; showHold(0);
     setPlayingUI();
     unlockScreen();
     if (cur) { cur.pos = el.scroller.scrollTop / Math.max(1, el.scroller.scrollHeight); saveSoon(); }
@@ -477,7 +510,9 @@
     const dt = Math.min(0.1, (t - lastT) / 1000);
     lastT = t;
     const userActive = touching || (performance.now() - lastUserScroll < 450);
-    if (userActive) {
+    const holding = t < holdUntil;
+    showHold(holding ? Math.ceil((holdUntil - t) / 1000) : 0);
+    if (userActive || holding) {
       pos = el.scroller.scrollTop;
     } else {
       pos += pxPerSec() * dt;
@@ -501,7 +536,7 @@
 
   // 楽譜を軽くタップ → スタート／一時停止
   let down = null;
-  el.scroller.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+  el.scroller.addEventListener('pointerdown', (e) => { down = drawMode ? null : { x: e.clientX, y: e.clientY, t: performance.now() }; });
   el.scroller.addEventListener('pointercancel', () => { down = null; });
   el.scroller.addEventListener('pointerup', (e) => {
     if (!down) return;
@@ -523,6 +558,7 @@
   el.slower.addEventListener('click', () => setSpeed(cur.speed - 1));
   el.faster.addEventListener('click', () => setSpeed(cur.speed + 1));
   el.countSel.addEventListener('change', () => { cur.countIn = Number(el.countSel.value); saveSoon(); });
+  el.holdSel.addEventListener('change', () => { cur.hold = Number(el.holdSel.value); saveSoon(); });
   el.widthSel.addEventListener('change', () => {
     const ratio = el.scroller.scrollTop / Math.max(1, el.scroller.scrollHeight);
     cur.width = Number(el.widthSel.value); applyWidth(); saveSoon();
@@ -531,7 +567,7 @@
 
   // キーボード・譜めくりペダル
   document.addEventListener('keydown', (e) => {
-    if (!cur || el.viewer.classList.contains('hidden')) return;
+    if (!cur || el.viewer.classList.contains('hidden') || drawMode) return;
     const tag = (e.target && e.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'SELECT') { if (e.key !== ' ') return; }
     if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggle(); }
@@ -544,7 +580,213 @@
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden' && (playing || counting)) stop();
   });
-  window.addEventListener('resize', () => { if (cur) updateSpeedUI(); });
+  window.addEventListener('resize', () => { if (cur) { updateSpeedUI(); redrawAll(); } });
+
+  // ---------- 書き込み ----------
+  // 線はページの横幅を1とした座標で保存するので、表示幅を変えてもずれない
+  let notes = [];          // ページごとの線の配列
+  let drawMode = false;
+  const TOOLS = {
+    black: { color: '#1F1F1F', alpha: 1 },
+    red: { color: '#D63B3B', alpha: 1 },
+    blue: { color: '#2B5FD9', alpha: 1 },
+    marker: { color: '#FFE14D', alpha: 0.45 }
+  };
+  const pen = { tool: 'red', thick: false, eraser: false, penOnly: false };
+  try { Object.assign(pen, JSON.parse(localStorage.getItem('score-scroll-pen') || '{}'), { eraser: false }); } catch (e) {}
+  function savePen() { try { localStorage.setItem('score-scroll-pen', JSON.stringify({ tool: pen.tool, thick: pen.thick, penOnly: pen.penOnly })); } catch (e) {} }
+  let undoStack = [];
+
+  function canvasFor(i) { return el.pages.querySelector('canvas.ink[data-page="' + i + '"]'); }
+  function sizeCanvas(cv) {
+    const img = cv.previousSibling;
+    const w = img.clientWidth, h = img.clientHeight;
+    if (!w || !h) return false;
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const W = Math.round(w * dpr), H = Math.round(h * dpr);
+    if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+    return true;
+  }
+  function strokeWidth(st) {
+    if (st.tool === 'marker') return 0.022;
+    return st.thick ? 0.0065 : 0.0032;
+  }
+  function drawStroke(ctx, st, W) {
+    const pts = st.points;
+    if (!pts.length) return;
+    const t = TOOLS[st.tool] || TOOLS.black;
+    ctx.save();
+    ctx.globalAlpha = t.alpha;
+    ctx.strokeStyle = t.color; ctx.fillStyle = t.color;
+    ctx.lineWidth = strokeWidth(st) * W;
+    ctx.lineCap = st.tool === 'marker' ? 'butt' : 'round';
+    ctx.lineJoin = 'round';
+    if (st.tool === 'marker') ctx.globalCompositeOperation = 'multiply';
+    if (pts.length === 1) {
+      ctx.beginPath(); ctx.arc(pts[0][0] * W, pts[0][1] * W, ctx.lineWidth / 2, 0, Math.PI * 2); ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0] * W, pts[0][1] * W);
+      for (let k = 1; k < pts.length - 1; k++) {
+        const mx = (pts[k][0] + pts[k + 1][0]) / 2, my = (pts[k][1] + pts[k + 1][1]) / 2;
+        ctx.quadraticCurveTo(pts[k][0] * W, pts[k][1] * W, mx * W, my * W);
+      }
+      const last = pts[pts.length - 1];
+      ctx.lineTo(last[0] * W, last[1] * W);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  function redrawPage(i, extra) {
+    const cv = canvasFor(i);
+    if (!cv || !sizeCanvas(cv)) return;
+    const ctx = cv.getContext('2d');
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    for (const st of notes[i] || []) drawStroke(ctx, st, cv.width);
+    if (extra) drawStroke(ctx, extra, cv.width);
+  }
+  function redrawAll() { if (cur) for (let i = 0; i < notes.length; i++) redrawPage(i); }
+
+  function remember(i) { undoStack.push({ page: i, prev: (notes[i] || []).slice() }); if (undoStack.length > 100) undoStack.shift(); updateDrawBar(); }
+  const saveTimers = {};
+  function saveNotes(i) {
+    clearTimeout(saveTimers[i]);
+    const id = cur.id;
+    saveTimers[i] = setTimeout(() => { store.putNotes(id, i, notes[i]); }, 300);
+  }
+  function undo() {
+    const u = undoStack.pop();
+    if (!u) return;
+    notes[u.page] = u.prev; redrawPage(u.page); saveNotes(u.page); updateDrawBar();
+  }
+  function visiblePage() {
+    const top = el.scroller.getBoundingClientRect().top + el.scroller.clientHeight * 0.35;
+    let best = 0;
+    el.pages.querySelectorAll('canvas.ink').forEach((cv) => { if (cv.getBoundingClientRect().top <= top) best = Number(cv.dataset.page); });
+    return best;
+  }
+  function clearPage() {
+    const i = visiblePage();
+    if (!(notes[i] || []).length) { toast('このページに書き込みはありません'); return; }
+    if (!confirm((i + 1) + 'ページ目の書き込みを全部消しますか？')) return;
+    remember(i); notes[i] = []; redrawPage(i); saveNotes(i);
+  }
+
+  function updateDrawBar() {
+    el.drawBar.querySelectorAll('[data-tool]').forEach((b) => b.setAttribute('aria-pressed', String(!pen.eraser && b.dataset.tool === pen.tool)));
+    el.drawBar.querySelector('[data-act="eraser"]').setAttribute('aria-pressed', String(pen.eraser));
+    el.drawBar.querySelector('[data-act="thick"]').setAttribute('aria-pressed', String(pen.thick));
+    el.drawBar.querySelector('[data-act="thick"] span').textContent = pen.thick ? '太い' : '細い';
+    el.drawBar.querySelector('[data-act="penonly"]').setAttribute('aria-pressed', String(pen.penOnly));
+    el.drawBar.querySelector('[data-act="undo"]').disabled = undoStack.length === 0;
+  }
+  function setDrawMode(on) {
+    drawMode = on;
+    if (on) { stop(); undoStack = []; }
+    el.viewer.classList.toggle('drawing', on);
+    el.controls.classList.toggle('hidden', on);
+    el.drawBar.classList.toggle('hidden', !on);
+    if (on) { updateDrawBar(); toast(pen.penOnly ? 'ペンで書けます（指でスクロール）' : '指1本で書けます（2本指でスクロール）'); }
+  }
+  el.drawBtn.addEventListener('click', () => setDrawMode(true));
+  el.drawBar.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.tool) { pen.tool = b.dataset.tool; pen.eraser = false; savePen(); }
+    else if (b.dataset.act === 'eraser') pen.eraser = !pen.eraser;
+    else if (b.dataset.act === 'thick') { pen.thick = !pen.thick; savePen(); }
+    else if (b.dataset.act === 'penonly') { pen.penOnly = !pen.penOnly; savePen(); toast(pen.penOnly ? 'ペンだけで書きます（指でスクロール）' : '指でも書けます（2本指でスクロール）'); }
+    else if (b.dataset.act === 'undo') undo();
+    else if (b.dataset.act === 'clear') clearPage();
+    else if (b.dataset.act === 'done') { setDrawMode(false); return; }
+    updateDrawBar();
+  });
+
+  // 指・ペンの動きを処理する
+  const ptrs = new Map();   // 画面に触れている指・ペン
+  let drawing = null;       // { id, page, cv, stroke }
+  let erasing = null;       // { id, page, cv, changed }
+  let pan = null;           // { y, top }
+  function ptOnCanvas(cv, e) {
+    const r = cv.getBoundingClientRect();
+    return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.width];
+  }
+  function panY() { let y = 0; ptrs.forEach((p) => { y += p.y; }); return y / Math.max(1, ptrs.size); }
+  function startPan() { pan = { y: panY(), top: el.scroller.scrollTop }; }
+  function eraseAt(page, cv, p) {
+    const list = notes[page] || [];
+    const r = 0.015;
+    let hit = false;
+    const keep = list.filter((st) => {
+      const w = strokeWidth(st) / 2 + r;
+      for (const q of st.points) { if (Math.abs(q[0] - p[0]) < w && Math.abs(q[1] - p[1]) < w) { hit = true; return false; } }
+      for (let k = 1; k < st.points.length; k++) {
+        const a = st.points[k - 1], c = st.points[k];
+        const dx = c[0] - a[0], dy = c[1] - a[1], len = dx * dx + dy * dy || 1;
+        const tt = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len));
+        const ex = a[0] + tt * dx - p[0], ey = a[1] + tt * dy - p[1];
+        if (ex * ex + ey * ey < w * w) { hit = true; return false; }
+      }
+      return true;
+    });
+    if (hit) {
+      if (!erasing.changed) { remember(page); erasing.changed = true; }
+      notes[page] = keep; redrawPage(page);
+    }
+  }
+  let rafPending = false;
+  function scheduleRedraw() {
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(() => { rafPending = false; if (drawing) redrawPage(drawing.page, drawing.stroke); });
+  }
+  el.pages.addEventListener('pointerdown', (e) => {
+    if (!drawMode) return;
+    const cv = e.target.closest('canvas.ink');
+    e.preventDefault();
+    try { e.target.setPointerCapture(e.pointerId); } catch (err) {}
+    ptrs.set(e.pointerId, { y: e.clientY, type: e.pointerType });
+    const panOnly = pen.penOnly && e.pointerType !== 'pen';
+    if (panOnly || ptrs.size >= 2 || !cv) {
+      if (drawing) { drawing = null; redrawAll(); }
+      if (erasing) erasing = null;
+      startPan();
+      return;
+    }
+    const page = Number(cv.dataset.page);
+    if (pen.eraser) { erasing = { id: e.pointerId, page, cv, changed: false }; eraseAt(page, cv, ptOnCanvas(cv, e)); return; }
+    drawing = { id: e.pointerId, page, cv, stroke: { tool: pen.tool, thick: pen.thick, points: [ptOnCanvas(cv, e)] } };
+    scheduleRedraw();
+  });
+  el.pages.addEventListener('pointermove', (e) => {
+    if (!drawMode || !ptrs.has(e.pointerId)) return;
+    e.preventDefault();
+    ptrs.get(e.pointerId).y = e.clientY;
+    if (pan) { el.scroller.scrollTop = pan.top - (panY() - pan.y); return; }
+    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+    if (drawing && drawing.id === e.pointerId) {
+      for (const ev of (evs.length ? evs : [e])) drawing.stroke.points.push(ptOnCanvas(drawing.cv, ev).map((v) => Math.round(v * 100000) / 100000));
+      scheduleRedraw();
+    } else if (erasing && erasing.id === e.pointerId) {
+      eraseAt(erasing.page, erasing.cv, ptOnCanvas(erasing.cv, e));
+    }
+  });
+  function endPointer(e) {
+    if (!ptrs.has(e.pointerId)) return;
+    ptrs.delete(e.pointerId);
+    if (drawing && drawing.id === e.pointerId) {
+      if (e.type !== 'pointercancel') {
+        remember(drawing.page);
+        notes[drawing.page] = (notes[drawing.page] || []).concat([drawing.stroke]);
+        saveNotes(drawing.page);
+      }
+      const pg = drawing.page; drawing = null; redrawPage(pg);
+    }
+    if (erasing && erasing.id === e.pointerId) { if (erasing.changed) saveNotes(erasing.page); erasing = null; }
+    if (pan) { if (ptrs.size) startPan(); else pan = null; }
+  }
+  el.pages.addEventListener('pointerup', endPointer);
+  el.pages.addEventListener('pointercancel', endPointer);
 
   // ---------- 起動 ----------
   if ('serviceWorker' in navigator) {

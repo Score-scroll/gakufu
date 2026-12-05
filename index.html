@@ -77,8 +77,20 @@ button{cursor:pointer}
 #viewer{position:fixed;inset:0;background:#fff}
 #scroller{position:absolute;inset:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
 #pages{margin:0 auto;padding-bottom:70vh}
+#pages .page{position:relative}
+#pages .page+.page{border-top:1px dashed #e5e0d0}
 #pages img{display:block;width:100%;height:auto;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;pointer-events:none}
-#pages img+img{border-top:1px dashed #e5e0d0}
+#pages canvas.ink{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+#viewer.drawing #pages canvas.ink{pointer-events:auto;touch-action:none;cursor:crosshair}
+#viewer.drawing #pages{touch-action:none}
+#drawBar{position:absolute;left:50%;bottom:calc(14px + var(--safe-b));transform:translateX(-50%);
+  width:min(980px,calc(100% - 20px));background:rgba(255,250,232,.97);border:2px solid var(--red);border-radius:22px;
+  box-shadow:0 8px 28px rgba(80,50,0,.18);padding:10px 12px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+#drawBar .ctl[aria-pressed="true"]{outline:3px solid var(--red);outline-offset:-3px}
+#drawBar .ctl:disabled{opacity:.35}
+.dot{width:24px;height:24px;border-radius:50%;display:block;border:2px solid rgba(0,0,0,.15)}
+.ctl-txt{min-width:auto;padding:0 12px;gap:6px;font-size:14px;font-weight:700}
+#drawDone{background:var(--red);color:#fff;padding:0 20px}
 .top-pad{height:calc(8px + var(--safe-t))}
 
 #controls{position:absolute;left:50%;bottom:calc(14px + var(--safe-b));transform:translateX(-50%);
@@ -110,6 +122,8 @@ select{min-height:44px;border-radius:12px;border:2px solid var(--line);backgroun
 #toast{position:absolute;left:50%;top:calc(20px + var(--safe-t));transform:translateX(-50%);background:rgba(74,52,40,.92);color:#fff;
   padding:12px 22px;border-radius:999px;font-size:16px;opacity:0;transition:opacity .3s;pointer-events:none}
 #toast.show{opacity:1}
+#holdInfo{position:absolute;left:50%;top:calc(20px + var(--safe-t));transform:translateX(-50%);background:rgba(214,59,59,.92);color:#fff;
+  padding:10px 20px;border-radius:999px;font-size:16px;font-weight:700;pointer-events:none;white-space:nowrap}
 @media (max-width:700px){ input[type=range]{width:110px} #title{max-width:120px} }
 </style>
 </head>
@@ -131,7 +145,7 @@ select{min-height:44px;border-radius:12px;border:2px solid var(--line);backgroun
   <div id="empty" class="empty hidden">
     <span id="emptyText">まだ楽譜がありません。</span><br>右上の <b>「楽譜を追加」</b> から、PDFや楽譜の写真を選んでください。
   </div>
-  <p class="ver">バージョン 4（フォルダ対応）</p>
+  <p class="ver">バージョン 6（書き込み）</p>
 </main>
 
 <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
@@ -147,11 +161,26 @@ select{min-height:44px;border-radius:12px;border:2px solid var(--line);backgroun
   <div id="scroller"><div class="top-pad"></div><div id="pages"></div></div>
   <div id="countdown" class="hidden" aria-live="assertive"><span id="countNum">3</span></div>
   <div id="toast" role="status"></div>
+  <div id="holdInfo" class="hidden" aria-live="polite"></div>
 
   <button id="mini" class="hidden" aria-label="一時停止">
     <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
     <span id="miniSpeed">速さ 10</span>
   </button>
+
+  <div id="drawBar" class="hidden" role="toolbar" aria-label="書き込みの道具">
+    <button class="ctl" data-tool="black" aria-label="黒ペン"><span class="dot" style="background:#1F1F1F"></span></button>
+    <button class="ctl" data-tool="red" aria-label="赤ペン"><span class="dot" style="background:#D63B3B"></span></button>
+    <button class="ctl" data-tool="blue" aria-label="青ペン"><span class="dot" style="background:#2B5FD9"></span></button>
+    <button class="ctl ctl-txt" data-tool="marker" aria-label="蛍光ペン"><span class="dot" style="background:#FFE14D;border-radius:4px"></span>蛍光</button>
+    <button class="ctl ctl-txt" data-act="thick" aria-label="線の太さ"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="8" x2="20" y2="8" stroke-width="1.5"/><line x1="4" y1="16" x2="20" y2="16" stroke-width="4"/></svg><span>細い</span></button>
+    <button class="ctl ctl-txt" data-act="eraser" aria-label="消しゴム"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M4 16l9-9 7 7-6 6H8z"/><line x1="10" y1="20" x2="20" y2="20"/></svg>消しゴム</button>
+    <button class="ctl ctl-txt" data-act="undo" aria-label="元に戻す"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 14 4 9 9 4"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>戻す</button>
+    <button class="ctl ctl-txt" data-act="clear" aria-label="このページの書き込みを全部消す">全部消す</button>
+    <button class="ctl ctl-txt" data-act="penonly" aria-label="Apple Pencilだけで書く"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-5L16 4l4 4L9 19z"/></svg>ペンだけ</button>
+    <div class="spacer"></div>
+    <button class="ctl ctl-txt" id="drawDone" data-act="done">完了</button>
+  </div>
 
   <div id="controls">
     <button class="ctl" id="backBtn" aria-label="一覧にもどる">
@@ -161,6 +190,7 @@ select{min-height:44px;border-radius:12px;border:2px solid var(--line);backgroun
     <button class="ctl" id="topBtn" aria-label="最初にもどる">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="5" x2="19" y2="5"/><polyline points="7 14 12 9 17 14"/><line x1="12" y1="9" x2="12" y2="20"/></svg>
     </button>
+    <button class="ctl ctl-txt" id="drawBtn" aria-label="書き込み"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-5L16 4l4 4L9 19z"/><line x1="13" y1="7" x2="17" y2="11"/></svg>書き込み</button>
     <button class="ctl" id="playBtn" aria-label="スタート">
       <svg id="icoPlay" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg>
       <svg id="icoPause" class="hidden" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
@@ -182,6 +212,10 @@ select{min-height:44px;border-radius:12px;border:2px solid var(--line);backgroun
     <div class="grp">
       <label class="lbl" for="countSel">開始前</label>
       <select id="countSel"><option value="0">すぐ</option><option value="3">3秒</option><option value="5">5秒</option><option value="10">10秒</option></select>
+    </div>
+    <div class="grp">
+      <label class="lbl" for="holdSel">静止</label>
+      <select id="holdSel"><option value="0">なし</option><option value="3">3秒</option><option value="5">5秒</option><option value="10">10秒</option><option value="15">15秒</option><option value="20">20秒</option><option value="30">30秒</option></select>
     </div>
     <div class="grp">
       <label class="lbl" for="widthSel">表示幅</label>
