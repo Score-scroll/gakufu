@@ -483,8 +483,8 @@
   function showHold(sec) {
     if (sec === holdShown) return;
     holdShown = sec;
-    if (sec > 0) { el.holdInfo.textContent = 'スクロール開始まで あと' + sec + '秒'; el.holdInfo.classList.remove('hidden'); }
-    else el.holdInfo.classList.add('hidden');
+    // 静止中も画面には何も出さない（楽譜を隠さないため）
+    el.holdInfo.classList.add('hidden');
   }
   function begin() {
     playing = true; setPlayingUI();
