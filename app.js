@@ -788,6 +788,10 @@
   el.pages.addEventListener('pointerup', endPointer);
   el.pages.addEventListener('pointercancel', endPointer);
 
+  // ---------- 画面の拡大を防ぐ（iPadで2回タップやピンチで拡大されたまま戻らなくなるため） ----------
+  ['gesturestart', 'gesturechange', 'gestureend'].forEach((ev) => document.addEventListener(ev, (e) => e.preventDefault(), { passive: false }));
+  document.addEventListener('dblclick', (e) => e.preventDefault(), { passive: false });
+
   // ---------- 起動 ----------
   if ('serviceWorker' in navigator) {
     // 新しい版が届いたら、楽譜を表示していないときに自動で読み込み直す

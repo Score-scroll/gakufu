@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>楽譜スクロール</title>
 <meta name="theme-color" content="#FFF5C9">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -19,6 +19,7 @@
   --safe-b:env(safe-area-inset-bottom,0px); --safe-t:env(safe-area-inset-top,0px);
 }
 *{box-sizing:border-box}
+html,body,button,select,input,label,a{touch-action:manipulation}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);
   font-family:"Hiragino Maru Gothic ProN","Hiragino Sans","Yu Gothic UI",system-ui,sans-serif;
   -webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent}
@@ -145,7 +146,7 @@ select{min-height:44px;border-radius:12px;border:2px solid var(--line);backgroun
   <div id="empty" class="empty hidden">
     <span id="emptyText">まだ楽譜がありません。</span><br>右上の <b>「楽譜を追加」</b> から、PDFや楽譜の写真を選んでください。
   </div>
-  <p class="ver">バージョン 7</p>
+  <p class="ver">バージョン 8</p>
 </main>
 
 <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
