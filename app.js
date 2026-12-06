@@ -786,6 +786,10 @@
     if (pan) { if (ptrs.size) startPan(); else pan = null; }
   }
   el.pages.addEventListener('pointerup', endPointer);
+  // 書き込み中は、長押しで出る「コピー」などの選択画面や虫めがねを出さない
+  ['touchstart', 'touchmove'].forEach((ev) => el.pages.addEventListener(ev, (e) => { if (drawMode) e.preventDefault(); }, { passive: false }));
+  el.viewer.addEventListener('contextmenu', (e) => e.preventDefault());
+  document.addEventListener('selectstart', (e) => { if (drawMode || !el.viewer.classList.contains('hidden')) e.preventDefault(); });
   el.pages.addEventListener('pointercancel', endPointer);
 
   // ---------- 画面の拡大を防ぐ（iPadで2回タップやピンチで拡大されたまま戻らなくなるため） ----------

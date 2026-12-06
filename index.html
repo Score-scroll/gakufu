@@ -75,7 +75,8 @@ button{cursor:pointer}
 .bar>i{display:block;height:100%;width:0;background:var(--red);transition:width .2s}
 
 /* ===== 楽譜画面 ===== */
-#viewer{position:fixed;inset:0;background:#fff}
+#viewer{position:fixed;inset:0;background:#fff;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+#viewer *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 #scroller{position:absolute;inset:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
 #pages{margin:0 auto;padding-bottom:70vh}
 #pages .page{position:relative}
@@ -146,7 +147,7 @@ select{min-height:44px;border-radius:12px;border:2px solid var(--line);backgroun
   <div id="empty" class="empty hidden">
     <span id="emptyText">まだ楽譜がありません。</span><br>右上の <b>「楽譜を追加」</b> から、PDFや楽譜の写真を選んでください。
   </div>
-  <p class="ver">バージョン 8</p>
+  <p class="ver">バージョン 9</p>
 </main>
 
 <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
